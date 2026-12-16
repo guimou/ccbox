@@ -43,7 +43,8 @@ spec:
             capabilities:
               drop: [ALL]
           # Env-var based secrets (GH_TOKEN, provider API keys). Optional:
-          # the launchers forward them like host env vars. File-based
+          # the launchers forward them like host env vars (GH_TOKEN only with
+          # --with-personal-token). File-based
           # credentials live in the home directory on the PVC instead.
           envFrom:
             - secretRef:

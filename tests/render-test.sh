@@ -146,6 +146,15 @@ SCENARIOS=(
     "ccbox-shell|ccbox|--shell --with-credentials"
     "ccbox-safe-mode-args|ccbox|--safe-mode -- --version"
     "ccbox-no-github|ccbox|--no-github --claude-version 1.2.3"
+    "ccbox-project-pat|ccbox|--with-project-pat"
+    "apptainer-project-pat|ccbox|--runtime apptainer --with-project-pat"
+    "ccbox-personal-token|ccbox|--with-personal-token"
+    "!project-pat-missing|ccbox|--with-project-pat"
+    "!project-pat-invalid|ccbox|--with-project-pat"
+    "!project-pat-symlink|ccbox|--with-project-pat"
+    "!project-pat-symlink-dir|ccbox|--with-project-pat"
+    "!github-conflict|ccbox|--with-project-pat --with-personal-token"
+    "!with-github-removed|ccbox|--with-github"
     "ccbox-explicit|ccbox|--github-token ghp_explicit --npm-global ROOT/npm-global --local"
     "ccbox-mount|ccbox|--mount ROOT/repos/demo-worktrees:/worktrees --mount=ROOT/npm-global:/extra:ro"
     "!ccbox-mount-missing|ccbox|--mount ROOT/repos/nope:/worktrees"
@@ -287,6 +296,19 @@ for entry in "${SCENARIOS[@]}"; do
         memory-invalid-swap)  EXTRA_ENV=(CODEBOX_MEMORY_SWAP_MAX=50%) ;;
         memory-invalid-session) EXTRA_ENV=(CODEBOX_MEMORY_SESSION_MAX=half) ;;
         memory-invalid-slice) EXTRA_ENV=(CODEBOX_SLICE=../evil) ;;
+    esac
+    # Every scenario has a project PAT on disk (it must only be used on
+    # request), except the ones testing a bad file
+    rm -rf "${WORKSPACE}/.codebox" "${ROOT}/other-project"
+    mkdir -p "${WORKSPACE}/.codebox" "${ROOT}/other-project"
+    echo '*' > "${WORKSPACE}/.codebox/.gitignore"
+    echo github_pat_other > "${ROOT}/other-project/github-token"  # notsecret
+    case "${name#!}" in
+        project-pat-missing)     ;;
+        project-pat-invalid)     echo "not a token" > "${WORKSPACE}/.codebox/github-token" ;;
+        project-pat-symlink)     ln -s "${ROOT}/other-project/github-token" "${WORKSPACE}/.codebox/github-token" ;;
+        project-pat-symlink-dir) rm -rf "${WORKSPACE}/.codebox"; ln -s "${ROOT}/other-project" "${WORKSPACE}/.codebox" ;;
+        *)                       echo github_pat_stub > "${WORKSPACE}/.codebox/github-token" ;;  # notsecret
     esac
     rm -rf "$SLICE_DIR"
     if [[ "$name" == !* ]]; then

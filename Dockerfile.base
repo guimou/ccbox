@@ -65,8 +65,11 @@ ENV PATH="/home/coder/.cargo/bin:${PATH}"
 RUN cargo install cargo-watch
 
 # Configure git to use GH_TOKEN for HTTPS authentication when available
-# This credential helper returns the token from the environment variable
-RUN git config --global credential.helper '!f() { test -n "$GH_TOKEN" && echo "password=$GH_TOKEN"; }; f'
+# Scoped to GitHub so the token is never offered to another host
+RUN for host in github.com gist.github.com; do \
+        git config --global "credential.https://${host}.helper" \
+            '!f() { test -n "$GH_TOKEN" && echo "username=x-access-token" && echo "password=$GH_TOKEN"; }; f'; \
+    done
 
 # tmux config for agent teams split-pane mode
 RUN printf '%s\n' \

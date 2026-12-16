@@ -337,36 +337,21 @@ The container auto-detects `npm config get prefix` and mounts it if it's a user 
 
 ## GitHub Authentication
 
-For Claude Code to interact with GitHub (clone private repos, push, create PRs), authenticate on the host **before** launching ccbox.
+No GitHub token reaches the container unless a flag asks for it (`add_github_token` in `lib/box-common.sh`):
 
-### Setup (one-time)
 ```bash
-# On host - authenticate with GitHub
-gh auth login
-```
-
-Follow the prompts to authenticate via browser or token. This creates an OAuth token that ccbox automatically detects and injects into the container.
-
-### How it works
-- Token is passed via `GH_TOKEN` environment variable
-- Git HTTPS operations work automatically
-- `gh` CLI commands work inside the container
-- Token persists until you revoke it via GitHub settings
-
-### CLI Options
-```bash
-./ccbox                              # Auto-detect and inject token (default)
-./ccbox --no-github                  # Launch without GitHub token
-./ccbox --with-github                # Explicitly request token (warn if unavailable)
+./ccbox                              # No GitHub token (default)
+./ccbox --with-project-pat           # PAT saved in ./.codebox/github-token (recommended)
+./ccbox --with-personal-token        # Your own token, from the host's gh CLI
 ./ccbox --github-token "ghp_xxx"     # Use specific token
+./ccbox --no-github                  # Overrides the flags above
 ```
 
-### Security Notes
-- Token is **not** your SSH key - it's a revocable OAuth token
-- No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`)
-- Revoke anytime: GitHub Settings → Developer settings → Personal access tokens
-- For extra security, use `--with-firewall` to limit network access
-- Use fine-grained PATs or GitHub App tokens for minimal scope
+- The token is passed as `GH_TOKEN` and `GITHUB_TOKEN`; `gh` and Git HTTPS operations use it. The image's Git credential helper is scoped to GitHub hosts.
+- The three token flags are mutually exclusive.
+- `--with-project-pat` never falls back to another token. The agent can write to the workspace, so the file is untrusted: symlinks and content that is not a PAT are refused.
+- No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`).
+- Setup of the PAT and its file: docs/usage.md "GitHub Authentication".
 
 ## Agent Teams
 

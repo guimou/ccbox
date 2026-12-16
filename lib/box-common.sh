@@ -305,9 +305,10 @@ show_help() {
     echo "  --with-firewall          Enable network firewall restrictions"
     echo "  --no-clipboard           Disable clipboard access (for extra security)"
     echo "  --npm-global PATH        Mount npm global prefix (auto-detected if not set)"
-    echo "  --with-github            Explicitly enable GitHub token injection (auto by default)"
-    echo "  --no-github              Disable GitHub token injection"
-    echo "  --github-token TOKEN     Use specific GitHub token instead of auto-detecting"
+    echo "  --with-project-pat       Pass the GitHub PAT saved in ./.codebox/github-token"
+    echo "  --with-personal-token    Pass your own GitHub token, from the host's gh CLI (access to all your repos)"
+    echo "  --github-token TOKEN     Pass this GitHub token"
+    echo "  --no-github              Pass no GitHub token (default; overrides the flags above)"
     echo "  --with-gcloud            Mount ~/.config/gcloud read-only (for Vertex AI)"
     echo "  --with-gitconfig         Mount ~/.gitconfig read-only (git identity and config)"
     echo "  --mount HOST:CONTAINER[:ro]  Bind-mount an extra host directory (repeatable)"
@@ -327,7 +328,7 @@ show_help() {
     echo "  ${BOX_NAME} --build                      # Build locally"
     echo "  ${BOX_NAME} --build-base                 # Rebuild the base image too (Apple Silicon, base changes)"
     echo "  ${BOX_NAME} --with-firewall              # Run with network restrictions"
-    echo "  ${BOX_NAME} --no-github                  # Run without GitHub token"
+    echo "  ${BOX_NAME} --with-project-pat           # GitHub access with this project's PAT"
     echo "  ${BOX_NAME} -- --version                 # Pass args to ${HARNESS_CLI}"
     echo "  ${BOX_NAME} --shell                      # Open a shell in the container instead of ${HARNESS_CLI}"
     echo ""
@@ -1355,7 +1356,34 @@ add_npm_global_mount() {
     fi
 }
 
-# GitHub token injection for authentication. Sets GH_TOKEN_VALUE and
+# Print the PAT saved for this project in <workspace>/.codebox/github-token.
+# The agent can write to that folder, so the file is not trusted: a symlink
+# could point at another project's token (or any host file), and whatever is
+# read here ends up in the container's environment.
+read_project_pat() {
+    local dir="${WORKSPACE_DIR}/.codebox" pat
+    local file="${dir}/github-token"
+    if [[ -L "$dir" || -L "$file" ]]; then
+        log_error "--with-project-pat: symlinks are not accepted: $file"
+        return 1
+    fi
+    if [[ ! -f "$file" ]]; then
+        log_error "--with-project-pat: no token file at $file"
+        log_error "See 'GitHub Authentication' in docs/usage.md to create it"
+        return 1
+    fi
+    pat="$(<"$file")" || return 1
+    if [[ ! "$pat" =~ ^(github_pat_|ghp_)[A-Za-z0-9_]+$ ]]; then
+        log_error "--with-project-pat: not a GitHub PAT (github_pat_... or ghp_...): $file"
+        return 1
+    fi
+    if [[ ! -f "${dir}/.gitignore" ]]; then
+        log_warn "${dir}/.gitignore is missing: make sure the token cannot be committed (echo '*' > .codebox/.gitignore)"
+    fi
+    printf '%s' "$pat"
+}
+
+# GitHub token injection, only on request. Sets GH_TOKEN_VALUE and
 # GH_TOKEN_SOURCE for the launch summary.
 add_github_token() {
     GH_TOKEN_VALUE=""
@@ -1363,23 +1391,36 @@ add_github_token() {
 
     $NO_GITHUB && return 0
 
-    if [[ -n "$GITHUB_TOKEN" ]]; then
-        # Use explicitly provided token
-        GH_TOKEN_VALUE="$GITHUB_TOKEN"
-        GH_TOKEN_SOURCE="provided"
-    elif command -v gh &>/dev/null && gh auth status &>/dev/null 2>&1; then
-        # Auto-detect from host's gh CLI
-        GH_TOKEN_VALUE=$(gh auth token 2>/dev/null || true)
-        GH_TOKEN_SOURCE="auto-detected"
+    local requested=0
+    $WITH_PROJECT_PAT && requested=$((requested + 1))
+    $WITH_PERSONAL_TOKEN && requested=$((requested + 1))
+    [[ -n "$GITHUB_TOKEN" ]] && requested=$((requested + 1))
+    if (( requested > 1 )); then
+        log_error "Use only one of --with-project-pat, --with-personal-token and --github-token"
+        exit 1
     fi
 
-    # Pass token to container if available
+    if $WITH_PROJECT_PAT; then
+        # Never fall back to another token: the point is to limit access
+        GH_TOKEN_VALUE="$(read_project_pat)" || exit 1
+        GH_TOKEN_SOURCE="project PAT"
+    elif $WITH_PERSONAL_TOKEN; then
+        if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+            GH_TOKEN_VALUE=$(gh auth token 2>/dev/null || true)
+        fi
+        GH_TOKEN_SOURCE="personal token"
+        if [[ -z "$GH_TOKEN_VALUE" ]]; then
+            log_warn "Personal GitHub token requested but not available"
+            log_warn "Run 'gh auth login' on host to authenticate with GitHub"
+        fi
+    elif [[ -n "$GITHUB_TOKEN" ]]; then
+        GH_TOKEN_VALUE="$GITHUB_TOKEN"
+        GH_TOKEN_SOURCE="provided"
+    fi
+
     if [[ -n "$GH_TOKEN_VALUE" ]]; then
         add_env GH_TOKEN "$GH_TOKEN_VALUE"
         add_env GITHUB_TOKEN "$GH_TOKEN_VALUE"
-    elif $WITH_GITHUB; then
-        log_warn "GitHub token requested but not available"
-        log_warn "Run 'gh auth login' on host to authenticate with GitHub"
     fi
 }
 
@@ -1393,7 +1434,8 @@ box_main() {
     NO_FIREWALL=true
     NO_CLIPBOARD=false
     NO_GITHUB=false
-    WITH_GITHUB=false
+    WITH_PROJECT_PAT=false
+    WITH_PERSONAL_TOKEN=false
     GITHUB_TOKEN=""
     WITH_GCLOUD=false
     WITH_GITCONFIG=false
@@ -1466,9 +1508,17 @@ box_main() {
                 NPM_GLOBAL="${1#*=}"
                 shift
                 ;;
-            --with-github)
-                WITH_GITHUB=true
+            --with-project-pat)
+                WITH_PROJECT_PAT=true
                 shift
+                ;;
+            --with-personal-token)
+                WITH_PERSONAL_TOKEN=true
+                shift
+                ;;
+            --with-github)
+                log_error "--with-github was replaced: use --with-project-pat or --with-personal-token"
+                exit 1
                 ;;
             --no-github)
                 NO_GITHUB=true
@@ -1703,7 +1753,7 @@ box_main() {
     elif [[ -n "$GH_TOKEN_VALUE" ]]; then
         log_info "GitHub: enabled ($GH_TOKEN_SOURCE)"
     else
-        log_info "GitHub: not available (run 'gh auth login' to enable)"
+        log_info "GitHub: no token (use --with-project-pat or --with-personal-token)"
     fi
     for status in "${OPTIONAL_MOUNT_STATUS[@]}"; do
         log_info "$status"

@@ -15,7 +15,7 @@ One repository produces five container images and five launchers from a shared b
 - **Mount only the current folder** — the project directory is the only host code visible inside the container, at `/workspace`.
 - **Per-project isolation** — each project gets its own history and session data; sessions of different projects never mix.
 - **Share only what is truly shareable** — global settings and caches are shared across projects; credentials are opt-in (`--with-credentials`); everything stateful is per-project.
-- **Host integration where it helps** — clipboard/display, audio, timezone, gcloud credentials (read-only, opt-in via `--with-gcloud`), host gitconfig (read-only, opt-in via `--with-gitconfig`), extra host directories (opt-in via `--mount`), harness credentials (read-write, opt-in via `--with-credentials`), GitHub token, and host-installed global npm packages (read-only) are connected from the host.
+- **Host integration where it helps** — clipboard/display, audio, timezone, gcloud credentials (read-only, opt-in via `--with-gcloud`), host gitconfig (read-only, opt-in via `--with-gitconfig`), extra host directories (opt-in via `--mount`), harness credentials (read-write, opt-in via `--with-credentials`), GitHub token (opt-in via `--with-project-pat` or `--with-personal-token`), and host-installed global npm packages (read-only) are connected from the host.
 - **Rootless and SELinux-friendly** — Podman rootless with `--userns=keep-id`, `:z` volume labels on Linux.
 
 ## One Base, Five Images
@@ -76,7 +76,7 @@ The launchers solve this **host-side**: each project gets its own host directory
 
 ## Per-Harness Mounts
 
-Common to all launchers (handled by the engine): workspace, clipboard/display, PulseAudio, timezone, npm-global (ro), GitHub token env. Opt-in host mounts: `--with-gcloud` (gcloud, ro), `--with-gitconfig` (gitconfig, ro), `--mount HOST:CONTAINER[:ro]` (any host directory, repeatable), `--with-credentials` (the harness credential file, rw: `.credentials.json` for ccbox, `auth.json` for ocbox, `oauth_creds.json` for qcbox, `auth.json` for cxbox; ro for ompbox: `.env` and `agent/.env`).
+Common to all launchers (handled by the engine): workspace, clipboard/display, PulseAudio, timezone, npm-global (ro). Opt-in GitHub token env: `--with-project-pat`, `--with-personal-token`. Opt-in host mounts: `--with-gcloud` (gcloud, ro), `--with-gitconfig` (gitconfig, ro), `--mount HOST:CONTAINER[:ro]` (any host directory, repeatable), `--with-credentials` (the harness credential file, rw: `.credentials.json` for ccbox, `auth.json` for ocbox, `oauth_creds.json` for qcbox, `auth.json` for cxbox; ro for ompbox: `.env` and `agent/.env`).
 
 ### What credentials can reach the container
 

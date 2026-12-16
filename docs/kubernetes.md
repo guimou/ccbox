@@ -74,7 +74,7 @@ oc rsh deploy/codebox tmux new -A -s main
 cd ~/repos
 git clone https://github.com/you/project      # gh auth works if GH_TOKEN is set
 cd project
-ccbox                                         # first run of a version converts the image (a few minutes)
+ccbox --with-personal-token                   # passes GH_TOKEN on; first run of a version converts the image (a few minutes)
 ```
 
 Detach with `Ctrl-b d`; the session keeps running. Reattach with the same `oc rsh` command. Stop the pod with `oc scale deploy/codebox --replicas=0` and bring it back with `--replicas=1`; everything is on the PVC.

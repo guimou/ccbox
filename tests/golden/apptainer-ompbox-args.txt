@@ -14,8 +14,6 @@
 --env ANTHROPIC_API_KEY=anthropic-stub
 --env AWS_REGION=eu-west-1
 --env CODEBOX_SESSION=ompbox-demo-HASH-SESSION
---env GH_TOKEN=ghp_stubtoken
---env GITHUB_TOKEN=ghp_stubtoken
 --env LANG=C.UTF-8
 --env NO_COLOR=1
 --env OPENAI_API_KEY=openai-stub
