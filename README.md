@@ -102,13 +102,14 @@ All agent sessions share one memory budget (80% of RAM by default; set `CODEBOX_
 
 API keys and provider settings are forwarded from host environment variables (e.g. `ANTHROPIC_API_KEY`, Vertex AI, Bedrock) — see the [usage guide](docs/usage.md#api-provider-configuration) for exactly what is passed per launcher.
 
-> **Breaking change:** host credential *store* files are no longer mounted by default. Pass:
+> **Breaking change:** host credential *store* files and your GitHub token are no longer passed by default. Pass:
 
 - `--with-gcloud` to mount `~/.config/gcloud` (e.g. for Vertex AI), 
 - `--with-gitconfig` to mount `~/.gitconfig`,
+- `--with-project-pat` to pass a GitHub PAT saved in the project (`.codebox/github-token`), or `--with-personal-token` to pass your own `gh` token (see [GitHub Authentication](docs/usage.md#github-authentication)),
 - `--with-credentials` to mount the harness credential store file — `~/.claude/.credentials.json` (ccbox), `~/.local/share/opencode/auth.json` (ocbox), `~/.qwen/oauth_creds.json` (qcbox), `~/.codex/auth.json` (cxbox), `~/.omp/.env` and `~/.omp/agent/.env` (ompbox, read-only dotenv API keys).
 
-Note this does **not** cover the always-mounted main config (`~/.claude/settings.json`, `~/.config/opencode/opencode.json`, `~/.qwen/settings.json`, `~/.codex/config.toml`, `~/.omp/agent/config.yml`): any key stored in those is passed regardless of `--with-credentials`. GitHub token injection (`GH_TOKEN`) is unaffected. OAuth logins done with `/login` inside an ompbox container stay per project (see [docs/usage.md](docs/usage.md#credentials)).
+Note this does **not** cover the always-mounted main config (`~/.claude/settings.json`, `~/.config/opencode/opencode.json`, `~/.qwen/settings.json`, `~/.codex/config.toml`, `~/.omp/agent/config.yml`): any key stored in those is passed regardless of `--with-credentials`. OAuth logins done with `/login` inside an ompbox container stay per project (see [docs/usage.md](docs/usage.md#credentials)).
 
 ## Kubernetes / OpenShift
 

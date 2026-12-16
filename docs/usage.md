@@ -37,7 +37,7 @@ The container image is automatically pulled from `quay.io/guimou/{ccbox,ocbox,qc
 | `--local` | Use the locally-built image instead of pulling |
 | `--with-firewall` | Restrict outbound network to an allowlist (Linux only) |
 | `--no-clipboard` | Disable host clipboard/display access |
-| `--no-github` / `--with-github` / `--github-token <t>` | Control GitHub token injection |
+| `--with-project-pat` / `--with-personal-token` / `--github-token <t>` / `--no-github` | Choose the GitHub token to pass (none by default, see [GitHub Authentication](#github-authentication)) |
 | `--npm-global <dir>` | Explicit npm global prefix to mount (auto-detected otherwise) |
 | `--with-gcloud` | Mount `~/.config/gcloud` read-only (Vertex AI, opt-in) |
 | `--with-gitconfig` | Mount `~/.gitconfig` read-only (git identity, opt-in) |
@@ -184,7 +184,7 @@ Every launcher always forwards the host environment variables matching its harne
 | `cxbox` | `CODEX_*`, `OPENAI_*`, `OPENROUTER_*`, `ANTHROPIC_*`, `GEMINI_*`, `GOOGLE_*`, `AZURE_*`, `DEEPSEEK_*`, `MISTRAL_*`, `XAI_*`, `GROQ_*` | `AWS_REGION`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, plus `NODE_OPTIONS`, `NO_COLOR`, `FORCE_COLOR` | `~/.codex/config.toml` (copied into the per-project dir at launch; refreshed whenever the host file changed) |
 | `ompbox` | `OMP_*`, `PI_*` (except `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `PI_CONFIG_FILES`, `PI_PROFILE`, `OMP_PROFILE`, `PI_INSTALL_DIR` — these would relocate omp's state or override the baked config overlay), `ANTHROPIC_*`, `OPENAI_*`, `OPENROUTER_*`, `GEMINI_*`, `GOOGLE_*`, `AZURE_*`, `DEEPSEEK_*`, `MISTRAL_*`, `XAI_*`, `GROQ_*`, `QWEN_*`, `DASHSCOPE_*`, `COPILOT_*` | `AWS_REGION`, `AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, plus `NODE_OPTIONS`, `NO_COLOR`, `FORCE_COLOR`, `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | `~/.omp/agent/config.yml` (copied into the per-project dir at launch; refreshed whenever the host file changed) |
 
-GitHub token injection (`GH_TOKEN`) is separate and works the same for all five (see [GitHub Authentication](#github-authentication)).
+GitHub token injection (`GH_TOKEN`) is separate, opt-in, and works the same for all five (see [GitHub Authentication](#github-authentication)).
 
 > **Consequence:** if your harness's main config file contains API keys (a `"env"` block or a provider definition with an `apiKey`/`envKey`), those files are mounted into the container **regardless of `--with-credentials`** — that flag only controls the separate OAuth/credential store file (see [Credentials](#credentials)). If that is not what you want, don't keep keys in the shared config: use a shell export (or per-project override below), or a file that is *not* mounted.
 
@@ -293,26 +293,45 @@ Version pin files only exist in clone-based installs (the launcher looks for the
 
 ## GitHub Authentication
 
-To interact with GitHub from inside the container (clone private repos, push, create PRs), authenticate on the host **before** launching:
+No GitHub token is passed to the container unless you ask for one:
 
 ```bash
-# One-time setup on host
-gh auth login
+ccbox                              # No GitHub token (default)
+ccbox --with-project-pat           # PAT saved in ./.codebox/github-token
+ccbox --with-personal-token        # Your own token, from the host's gh CLI
+ccbox --github-token "ghp_xxx"     # A token given on the command line
 ```
 
-The OAuth token is automatically detected from the host's `gh` CLI and injected into the container as `GH_TOKEN`. Git HTTPS operations and `gh` commands then work inside the container. No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`).
+The token is passed as `GH_TOKEN` (and `GITHUB_TOKEN`); Git HTTPS operations and `gh` commands then work inside the container. Use only one of these flags at a time. `--no-github` overrides them all, e.g. to cancel a flag set in an alias.
 
-```bash
-ccbox                              # Auto-detect and inject token (default)
-ccbox --no-github                  # Launch without GitHub token
-ccbox --with-github                # Explicitly request token (warn if unavailable)
-ccbox --github-token "ghp_xxx"     # Use specific token instead of auto-detecting
-```
+> **Breaking change:** your personal token used to be passed by default. `--with-github` is gone: use `--with-personal-token` for the same access, or preferably `--with-project-pat`.
+
+### Project PAT (recommended)
+
+The agent gets access to one repository instead of all of yours.
+
+1. Create a [fine-grained PAT](https://github.com/settings/personal-access-tokens/new) with an expiration date, *Only select repositories* set to this project, and the permissions **Contents** and **Pull requests** (read and write). Add **Issues** or **Workflows** if the agent needs them.
+2. Save it in the folder you launch from:
+
+   ```bash
+   mkdir -p .codebox && echo '*' > .codebox/.gitignore
+   (umask 077; read -rsp 'Token: ' t; echo "$t" > .codebox/github-token)
+   ```
+
+   The `.gitignore` makes the folder ignore itself, so the project's own `.gitignore` is untouched.
+3. Launch with `--with-project-pat`.
+
+The launch is refused when the file is missing, is a symlink, or does not hold a PAT (`github_pat_...` or `ghp_...`); there is no fallback to another token. The file is looked up only in the launch folder, not in its parents, so each Git worktree you launch from needs its own.
+
+### Personal token
+
+Run `gh auth login` once on the host, then launch with `--with-personal-token`. The agent can then do whatever that token allows, usually on every repository you can access.
 
 **Security notes:**
 
-- The token is a revocable OAuth token, not your SSH key — revoke anytime in GitHub Settings → Developer settings → Personal access tokens
-- Use fine-grained PATs for minimal scope
+- The agent can read whichever token it is given: limit what the token can do
+- No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`)
+- Revoke PATs in GitHub Settings → Developer settings → Personal access tokens
 - For extra security, combine with `--with-firewall`
 
 ## Credentials
