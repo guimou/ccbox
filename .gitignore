@@ -17,3 +17,6 @@ k8s/overlays/*/codebox.env
 
 # Python bytecode
 __pycache__/
+
+# Dev server logs and files exchanged with the host
+logs/

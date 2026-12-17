@@ -217,12 +217,13 @@ log_info() {
     echo -e "${GREEN}[INFO]${NC} $1"
 }
 
+# Warnings and errors go to stderr: some functions return a value on stdout
 log_warn() {
-    echo -e "${YELLOW}[WARN]${NC} $1"
+    echo -e "${YELLOW}[WARN]${NC} $1" >&2
 }
 
 log_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
+    echo -e "${RED}[ERROR]${NC} $1" >&2
 }
 
 # Default no-op implementations of the harness hooks
@@ -305,6 +306,7 @@ show_help() {
     echo "  --with-firewall          Enable network firewall restrictions"
     echo "  --no-clipboard           Disable clipboard access (for extra security)"
     echo "  --npm-global PATH        Mount npm global prefix (auto-detected if not set)"
+    echo "  --with-github-app[=NAME] Act on GitHub as your GitHub App's bot, on this repository only (default NAME: ${BOX_NAME})"
     echo "  --with-project-pat       Pass the GitHub PAT saved in ./.codebox/github-token"
     echo "  --with-personal-token    Pass your own GitHub token, from the host's gh CLI (access to all your repos)"
     echo "  --github-token TOKEN     Pass this GitHub token"
@@ -1383,6 +1385,309 @@ read_project_pat() {
     printf '%s' "$pat"
 }
 
+# --- GitHub App (--with-github-app) -----------------------------------------
+# The session acts on GitHub as a bot, <app>[bot], with a token limited to
+# one repository. The App's private key stays on the host: a helper uses it to
+# create the token (valid one hour) and to renew it while the session runs.
+# The container reads the current token from a read-only directory, through a
+# Git credential helper and a gh wrapper. Guide: docs/github-app.md.
+
+GITHUB_API="https://api.github.com"
+GITHUB_APP_MOUNT="/run/codebox-github"
+
+# github_api BEARER METHOD PATH [JSON]: the bearer goes through stdin, since
+# arguments are visible to every process on the host.
+github_api() {
+    printf 'Authorization: Bearer %s\n' "$1" | curl -sS --fail-with-body --max-time 20 -X "$2" \
+        -H @- -H 'Accept: application/vnd.github+json' ${4:+-d "$4"} "${GITHUB_API}$3"
+}
+
+# First value of field $1 (string or number) in the JSON on stdin. Enough for
+# the few top-level fields read here, and saves a dependency on jq.
+json_first() {
+    grep -oE "\"$1\": *(\"[^\"]*\"|[0-9]+)" | head -n 1 | sed -E 's/^"[^"]*": *//; s/"//g'
+}
+
+base64url() { base64 | tr -d '\n=' | tr '+/' '-_'; }
+
+# Signed JWT that authenticates as the App itself. $1: App directory.
+github_app_jwt() {
+    local id now body sig
+    id="$(tr -d '[:space:]' < "$1/client-id")" || return 1
+    now="$(date +%s)"
+    # GitHub allows 10 minutes at most; start in the past for clock drift
+    body="$(printf '{"alg":"RS256","typ":"JWT"}' | base64url).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$id" | base64url)"
+    sig="$(printf '%s' "$body" | openssl dgst -sha256 -sign "$1/private-key.pem" -binary | base64url)"
+    [[ -n "$sig" ]] || return 1
+    printf '%s.%s' "$body" "$sig"
+}
+
+# Write a new token for the repository named $3 to the file $4.
+# $1: App directory, $2: installation ID.
+github_app_renew() {
+    local jwt reply token
+    jwt="$(github_app_jwt "$1")" || return 1
+    # Without "repositories" the token would cover the whole installation
+    if ! reply="$(github_api "$jwt" POST "/app/installations/$2/access_tokens" "{\"repositories\":[\"$3\"]}")"; then
+        echo "$reply" >&2
+        return 1
+    fi
+    token="$(json_first token <<< "$reply")"
+    [[ -n "$token" ]] || return 1
+    # Renamed into place so that a reader never sees a partial token; created
+    # in the same directory so that it gets its SELinux label
+    (umask 077; printf '%s\n' "$token" > "$4.new") && mv -f "$4.new" "$4"
+}
+
+# Host helper: renew the token until process $1 (the session) is gone, then
+# revoke it and remove the session directory $2. $3..$5: App directory,
+# installation ID, repository name. The loop compares the wall clock instead
+# of sleeping until the renewal, as a suspended machine does not count the
+# time asleep.
+github_app_serve() {
+    local pid="$1" base="$2" app_dir="$3" installation="$4" repo="$5"
+    local token_file="${base}/shared/token" every="${CODEBOX_GITHUB_RENEW:-2700}" next
+    [[ "$every" =~ ^[1-9][0-9]*$ ]] || every=2700
+    trap '' INT QUIT
+    trap 'github_app_cleanup "$base"; exit 0' HUP TERM
+    next=$(( $(date +%s) + every ))
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( $(date +%s) >= next )); then
+            if github_app_renew "$app_dir" "$installation" "$repo" "$token_file"; then
+                next=$(( $(date +%s) + every ))
+            else
+                # The current token still works for a while: keep it and retry
+                next=$(( $(date +%s) + (every < 60 ? every : 60) ))
+            fi
+        fi
+        sleep "$(( every < 5 ? 1 : 5 ))"
+    done
+    github_app_cleanup "$base"
+}
+
+github_app_cleanup() {
+    [[ -s "$1/shared/token" ]] && github_api "$(<"$1/shared/token")" DELETE /installation/token
+    rm -rf "$1"
+}
+
+# Print the owner/repo of the workspace's origin remote.
+github_app_repo() {
+    local url
+    url="$(git -C "$WORKSPACE_DIR" config --get remote.origin.url 2>/dev/null)" || url=""
+    if [[ "$url" =~ ^(https://([^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/?$ ]]; then
+        local owner="${BASH_REMATCH[3]}" repo="${BASH_REMATCH[4]%.git}"
+        if [[ -n "$repo" && "$repo" != . && "$repo" != .. ]]; then
+            echo "${owner}/${repo}"
+            return 0
+        fi
+    fi
+    log_error "--with-github-app: the 'origin' remote of $WORKSPACE_DIR is not a GitHub repository"
+    return 1
+}
+
+# The agent can edit .git/config, hence choose the repository the next
+# session gets a token for. So the repository is confirmed once and recorded
+# on the host, and a later change is refused. $1: owner/repo.
+github_app_confirm_repo() {
+    local record="${HOME}/.config/codebox/github-repos/${PROJECT_KEY}" known answer=""
+    if [[ -f "$record" ]]; then
+        known="$(<"$record")"
+        [[ "${known,,}" == "${1,,}" ]] && return 0
+        log_error "--with-github-app: this project was confirmed for ${known}, but 'origin' is now ${1}"
+        log_error "If you made that change, delete ${record} and launch again"
+        return 1
+    fi
+    if [[ -t 0 ]]; then
+        read -rp "Give agents in ${WORKSPACE_DIR} access to the GitHub repository ${1}? [y/N] " answer
+    fi
+    if [[ ! "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+        log_error "--with-github-app: access to ${1} was not confirmed"
+        return 1
+    fi
+    mkdir -p "$(dirname "$record")" && echo "$1" > "$record"
+}
+
+# Print the App directory to use: the one for this repository ($1, owner/repo)
+# if there is one, else the general one.
+github_app_dir() {
+    local root="${HOME}/.config/codebox/github-apps" name="${GITHUB_APP_NAME:-$BOX_NAME}" dir
+    if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+        log_error "--with-github-app: invalid App name '$name'"
+        return 1
+    fi
+    for dir in "${root}/$1/${name}" "${root}/${name}"; do
+        [[ -d "$dir" ]] || continue
+        dir="$(cd -P "$dir" && pwd -P)" || return 1
+        github_app_check_dir "$dir" || return 1
+        echo "$dir"
+        return 0
+    done
+    log_error "--with-github-app: no App found in ${root}/$1/${name} or ${root}/${name}"
+    log_error "See docs/github-app.md to create one"
+    return 1
+}
+
+github_app_check_dir() {
+    local key="$1/private-key.pem" settings entry kind host _
+    if [[ ! -f "$1/client-id" || ! -f "$key" || -L "$key" ]]; then
+        log_error "--with-github-app: $1 must contain the files client-id and private-key.pem"
+        return 1
+    fi
+    if [[ ! "$(tr -d '[:space:]' < "$1/client-id")" =~ ^Iv[A-Za-z0-9.]+$ ]]; then
+        log_error "--with-github-app: $1/client-id does not hold a client ID (it starts with 'Iv'; the App ID is another value)"
+        return 1
+    fi
+    if [[ -n "$(find "$key" \( -perm -040 -o -perm -004 \))" ]]; then
+        log_error "--with-github-app: other users can read the private key, run: chmod 600 $key"
+        return 1
+    fi
+    settings="$(cd -P "${HOME}/.config/codebox" && pwd -P)" || return 1
+    # The key must not be visible in the container, nor the confirmed
+    # repositories writable from it (e.g. when launched from the home directory)
+    for entry in "${BOX_SPEC[@]}"; do
+        IFS='|' read -r kind host _ <<< "$entry"
+        [[ "$kind" == mount && -d "$host" ]] || continue
+        host="$(cd -P "$host" && pwd -P)" || return 1
+        if [[ "$1/" == "${host%/}/"* || "${settings}/" == "${host%/}/"* ]]; then
+            log_error "--with-github-app: the container would see the App's private key or settings, through the mount of ${host}"
+            return 1
+        fi
+    done
+}
+
+# Container side, mounted read-only: gh with the current token.
+github_app_gh_wrapper() {
+    cat <<'SH'
+#!/bin/sh
+# codebox: run gh with the session's current GitHub App token
+unset GITHUB_TOKEN
+GH_TOKEN="$(cat /run/codebox-github/token)" || exit 1
+export GH_TOKEN
+exec /usr/bin/gh "$@"
+SH
+}
+
+# Container side: hook crediting the user on the commits made by the bot. It
+# runs for two events: prepare-commit-msg, which --no-verify does not skip, and
+# commit-msg, for a message typed in an editor. An empty message is left empty,
+# so that Git still aborts the commit. Git sets GIT_AUTHOR_EMAIL for this hook on a plain commit,
+# but not on a merge (always the bot's) nor when it replays a commit (rebase,
+# cherry-pick), which may be someone else's and is left alone.
+github_app_commit_hook() {
+    cat <<'SH'
+#!/bin/sh
+# codebox: credit the user on the commits made by the GitHub App
+grep -qv -e '^#' -e '^[[:space:]]*$' "$1" || exit 0
+[ "$2" = merge ] || [ "$GIT_AUTHOR_EMAIL" = "$(git config user.email)" ] || exit 0
+exec git interpret-trailers --in-place --if-exists addIfDifferent \
+    --trailer "Co-authored-by: $(cat /run/codebox-github/co-author)" "$1"
+SH
+}
+
+# Set up the session's GitHub App access. Sets GITHUB_APP_STATUS for the
+# launch summary. Any problem stops the launch: no fallback to another token.
+setup_github_app() {
+    local tool full_repo app_dir user_name user_email jwt reply installation slug bot_id
+    for tool in git curl openssl; do
+        if ! command -v "$tool" > /dev/null 2>&1; then
+            log_error "--with-github-app needs '$tool' on the host"
+            return 1
+        fi
+    done
+    full_repo="$(github_app_repo)" || return 1
+    app_dir="$(github_app_dir "$full_repo")" || return 1
+    # Global configuration only: the agent can write to the repository's
+    user_name="$(git config --global --get user.name)" || user_name=""
+    user_email="$(git config --global --get user.email)" || user_email=""
+    if [[ -z "$user_name" || -z "$user_email" ]]; then
+        log_error "--with-github-app credits you as co-author: set user.name and user.email with 'git config --global'"
+        return 1
+    fi
+    github_app_confirm_repo "$full_repo" || return 1
+
+    jwt="$(github_app_jwt "$app_dir")" || {
+        log_error "--with-github-app: cannot sign with ${app_dir}/private-key.pem"
+        return 1
+    }
+    if ! reply="$(github_api "$jwt" GET /app)"; then
+        log_error "--with-github-app: GitHub rejected the App in ${app_dir} (check its client ID and key): $(json_first message <<< "$reply")"
+        return 1
+    fi
+    slug="$(json_first slug <<< "$reply")"
+    if ! reply="$(github_api "$jwt" GET "/repos/${full_repo}/installation")"; then
+        log_error "--with-github-app: the App ${slug} is not installed on ${full_repo}: $(json_first message <<< "$reply")"
+        log_error "Install it from https://github.com/settings/apps/${slug}/installations"
+        return 1
+    fi
+    installation="$(json_first id <<< "$reply")"
+
+    # One directory per session, so that each has its own token
+    local run_dir="${XDG_RUNTIME_DIR:-}"
+    [[ -d "$run_dir" && -w "$run_dir" ]] || run_dir="${CODEBOX_SCRATCH_DIR:-${CODEBOX_STATE_DIR:-${HOME}/.codebox}/run}"
+    local base="${run_dir}/codebox-github/${CONTAINER_NAME}"
+    (umask 077; mkdir -p "${base}/shared") || return 1
+    chmod 700 "${run_dir}/codebox-github" "$base"
+
+    if ! github_app_renew "$app_dir" "$installation" "${full_repo#*/}" "${base}/shared/token"; then
+        log_error "--with-github-app: could not get a token for ${full_repo}"
+        rm -rf "$base"
+        return 1
+    fi
+    # From here on the helper removes the directory. $$ is the launcher, which
+    # later execs the runtime and keeps its PID.
+    (
+        set +e
+        exec < /dev/null > /dev/null 2>&1
+        github_app_serve "$$" "$base" "$app_dir" "$installation" "${full_repo#*/}"
+    ) &
+    disown
+
+    reply="$(github_api "$(<"${base}/shared/token")" GET "/users/${slug}%5Bbot%5D")" || reply=""
+    bot_id="$(json_first id <<< "$reply")" || bot_id=""
+    if [[ -z "$slug" || -z "$bot_id" ]]; then
+        log_error "--with-github-app: could not read the identity of the App's bot"
+        return 1
+    fi
+
+    printf '%s <%s>\n' "$user_name" "$user_email" > "${base}/shared/co-author"
+    github_app_gh_wrapper > "${base}/shared/gh"
+    github_app_commit_hook > "${base}/shared/commit-hook"
+    chmod 755 "${base}/shared/gh" "${base}/shared/commit-hook"
+
+    # The directory, not the token file: a file mount would keep showing the
+    # first token after a rename
+    add_mount "${base}/shared" "$GITHUB_APP_MOUNT" "ro"
+    add_mount "${base}/shared/gh" /usr/local/bin/gh "ro"
+
+    # Git settings as environment variables: they win over the repository's
+    # configuration and over a mounted ~/.gitconfig. The empty helper drops
+    # the configured ones. Values must not contain '|' (see BOX_SPEC).
+    local -a settings=(
+        "credential.https://github.com.helper="
+        "credential.https://github.com.helper=!f() { test \"\$1\" = get && echo username=x-access-token && echo \"password=\$(cat ${GITHUB_APP_MOUNT}/token)\"; }; f"
+        "user.name=${slug}[bot]"
+        "user.email=${bot_id}+${slug}[bot]@users.noreply.github.com"
+        "url.https://github.com/.insteadOf=git@github.com:"
+        "url.https://github.com/.insteadOf=ssh://git@github.com/"
+        # Longer than any rule of the user's gitconfig that forces SSH for
+        # https://github.com/, so these win and HTTPS stays HTTPS
+        "url.https://github.com/${full_repo%%/*}/.insteadOf=https://github.com/${full_repo%%/*}/"
+        "url.https://github.com/${full_repo%%/*}/.pushInsteadOf=https://github.com/${full_repo%%/*}/"
+        "commit.gpgSign=false"  # the bot has no signing key
+        "tag.gpgSign=false"
+        "hook.codebox.event=prepare-commit-msg"
+        "hook.codebox.event=commit-msg"
+        "hook.codebox.command=${GITHUB_APP_MOUNT}/commit-hook"
+    )
+    local i
+    add_env GIT_CONFIG_COUNT "${#settings[@]}"
+    for i in "${!settings[@]}"; do
+        add_env "GIT_CONFIG_KEY_$i" "${settings[$i]%%=*}"
+        add_env "GIT_CONFIG_VALUE_$i" "${settings[$i]#*=}"
+    done
+    GITHUB_APP_STATUS="${slug}[bot] on ${full_repo} (App from ${app_dir})"
+}
+
 # GitHub token injection, only on request. Sets GH_TOKEN_VALUE and
 # GH_TOKEN_SOURCE for the launch summary.
 add_github_token() {
@@ -1394,13 +1699,16 @@ add_github_token() {
     local requested=0
     $WITH_PROJECT_PAT && requested=$((requested + 1))
     $WITH_PERSONAL_TOKEN && requested=$((requested + 1))
+    $WITH_GITHUB_APP && requested=$((requested + 1))
     [[ -n "$GITHUB_TOKEN" ]] && requested=$((requested + 1))
     if (( requested > 1 )); then
-        log_error "Use only one of --with-project-pat, --with-personal-token and --github-token"
+        log_error "Use only one of --with-github-app, --with-project-pat, --with-personal-token and --github-token"
         exit 1
     fi
 
-    if $WITH_PROJECT_PAT; then
+    if $WITH_GITHUB_APP; then
+        setup_github_app || exit 1
+    elif $WITH_PROJECT_PAT; then
         # Never fall back to another token: the point is to limit access
         GH_TOKEN_VALUE="$(read_project_pat)" || exit 1
         GH_TOKEN_SOURCE="project PAT"
@@ -1434,6 +1742,8 @@ box_main() {
     NO_FIREWALL=true
     NO_CLIPBOARD=false
     NO_GITHUB=false
+    WITH_GITHUB_APP=false
+    GITHUB_APP_NAME=""
     WITH_PROJECT_PAT=false
     WITH_PERSONAL_TOKEN=false
     GITHUB_TOKEN=""
@@ -1506,6 +1816,15 @@ box_main() {
                 ;;
             --npm-global=*)
                 NPM_GLOBAL="${1#*=}"
+                shift
+                ;;
+            --with-github-app)
+                WITH_GITHUB_APP=true
+                shift
+                ;;
+            --with-github-app=*)
+                WITH_GITHUB_APP=true
+                GITHUB_APP_NAME="${1#*=}"
                 shift
                 ;;
             --with-project-pat)
@@ -1750,10 +2069,12 @@ box_main() {
     harness_log_status
     if $NO_GITHUB; then
         log_info "GitHub: disabled"
+    elif $WITH_GITHUB_APP; then
+        log_info "GitHub: $GITHUB_APP_STATUS"
     elif [[ -n "$GH_TOKEN_VALUE" ]]; then
         log_info "GitHub: enabled ($GH_TOKEN_SOURCE)"
     else
-        log_info "GitHub: no token (use --with-project-pat or --with-personal-token)"
+        log_info "GitHub: no token (use --with-github-app, --with-project-pat or --with-personal-token)"
     fi
     for status in "${OPTIONAL_MOUNT_STATUS[@]}"; do
         log_info "$status"

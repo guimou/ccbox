@@ -122,13 +122,14 @@ For local development, you can build the image locally:
 - `init-firewall.sh` - Firewall initialization script (iptables/ipset)
 - `lib/box-common.sh` - Shared launcher engine (sourced by all five launchers): runtime-neutral session spec (`add_mount` / `add_env`) plus two runtime backends that render it, Podman (`podman run`, workstation) and Apptainer (`apptainer exec` on a SIF, long-lived pod; selected with `--runtime` / `CODEBOX_RUNTIME`)
 - `tests/render-test.sh` + `tests/golden/` - Golden test of the rendered command line for every launcher (stub runtime; run it, and re-record when a change to mounts/env is intended)
+- `tests/github-app-test.sh` - Functional test of `--with-github-app` (host helper against a stub `curl`, plus the credential helper, `gh` wrapper and commit hook; needs `openssl` on the host)
 - `tests/clipboard-bridge-test.sh` - Functional test of the clipboard image bridge (host helper + container shim against a stub `wl-paste`, including the SSH-forwarded source)
 - `ccbox` / `ocbox` / `qcbox` / `cxbox` / `ompbox` - Host launch scripts (thin wrappers defining harness identity, mounts, and env passthrough)
 - `CLAUDE_VERSION` / `OPENCODE_VERSION` / `QWENCODE_VERSION` / `CODEX_VERSION` / `OMP_VERSION` - Version pin files (overridden by `--claude-version` / `--opencode-version` / `--qwen-version` / `--codex-version` / `--omp-version`)
 - `k8s/` - Running in a long-lived pod on Kubernetes/OpenShift: `Containerfile` + `entrypoint.sh` (CentOS Stream 9 pod image `quay.io/guimou/codebox-pod`: Apptainer, tmux, the launchers; no dev tooling, that is in the SIF), `cluster/` (SCC + ClusterRole, cluster-admin, once), `base/` + `overlays/example/` (kustomize: service account, PVC, Deployment; the overlay sets namespace, RWX storage class, optional env Secret), `gen-egress-firewall.sh` (OVN EgressFirewall from the firewall domain lists, the pod-level replacement for `--with-firewall`)
 - `integrations/herdr-app-agent-memory/` - Herdr app mod (gpui-kit JavaScript panel, installed as `~/.config/herdr-app/mods/agent-memory`): maps each agent to its codebox container via the terminal's foreground `podman run --name`, shows per-agent working set (cgroup `memory.current` minus `inactive_file`) and the `codebox.slice` budget, toasts near `memory.high`; `agent_mem.py` (stdlib Python) reads the cgroups/`/proc` for it, `logic.js` holds the pure helpers
 - `integrations/clipboard-ssh/` - Clipboard image server for the machine the user types on (`codebox-clipboard-serve` + systemd user socket/service units), reached by a remote launcher's clipboard bridge through an SSH-forwarded unix socket
-- `docs/` - User-facing documentation: `usage.md`, `architecture.md`, `development.md`, `kubernetes.md` (README holds only the minimum and links here — keep them in sync when changing behavior)
+- `docs/` - User-facing documentation: `usage.md`, `architecture.md`, `development.md`, `kubernetes.md`, `github-app.md` (README holds only the minimum and links here — keep them in sync when changing behavior)
 
 ## What's Included
 
@@ -341,14 +342,17 @@ No GitHub token reaches the container unless a flag asks for it (`add_github_tok
 
 ```bash
 ./ccbox                              # No GitHub token (default)
-./ccbox --with-project-pat           # PAT saved in ./.codebox/github-token (recommended)
+./ccbox --with-github-app            # GitHub App bot identity, token limited to the origin repository
+./ccbox --with-github-app=reviewer   # Another App, by directory name
+./ccbox --with-project-pat           # PAT saved in ./.codebox/github-token
 ./ccbox --with-personal-token        # Your own token, from the host's gh CLI
 ./ccbox --github-token "ghp_xxx"     # Use specific token
 ./ccbox --no-github                  # Overrides the flags above
 ```
 
 - The token is passed as `GH_TOKEN` and `GITHUB_TOKEN`; `gh` and Git HTTPS operations use it. The image's Git credential helper is scoped to GitHub hosts.
-- The three token flags are mutually exclusive.
+- The token flags are mutually exclusive.
+- `--with-github-app` (`setup_github_app` and the `github_app_*` functions) uses the App in `~/.config/codebox/github-apps/{<owner>/<repo>/,}<launcher or name>/` (`client-id`, `private-key.pem`). A host helper creates the one-hour installation token with `openssl` + `curl`, renews it and revokes it at the end of the session. The container gets a read-only `/run/codebox-github` (token file, commit hook) and a `gh` wrapper at `/usr/local/bin/gh`; Git is configured through `GIT_CONFIG_*` variables (credential helper, bot identity, co-author hook). `GH_TOKEN` is not set in this mode, as it would go stale. The key must never be reachable from the container, and the repository is confirmed once per folder (`~/.config/codebox/github-repos/`) because the agent can edit `.git/config`. User guide: docs/github-app.md.
 - `--with-project-pat` never falls back to another token. The agent can write to the workspace, so the file is untrusted: symlinks and content that is not a PAT are refused.
 - No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`).
 - Setup of the PAT and its file: docs/usage.md "GitHub Authentication".
