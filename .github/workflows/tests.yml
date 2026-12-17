@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: shellcheck
-        run: shellcheck ccbox ocbox qcbox cxbox ompbox lib/box-common.sh init-firewall.sh tests/render-test.sh tests/clipboard-bridge-test.sh integrations/clipboard-ssh/codebox-clipboard-serve k8s/entrypoint.sh k8s/gen-egress-firewall.sh
+        run: shellcheck ccbox ocbox qcbox cxbox ompbox lib/box-common.sh init-firewall.sh tests/render-test.sh tests/clipboard-bridge-test.sh tests/github-app-test.sh integrations/clipboard-ssh/codebox-clipboard-serve k8s/entrypoint.sh k8s/gen-egress-firewall.sh
 
       - name: Render the kustomizations
         run: |
@@ -44,3 +44,6 @@ jobs:
 
       - name: Clipboard image bridge
         run: tests/clipboard-bridge-test.sh
+
+      - name: GitHub App support
+        run: tests/github-app-test.sh

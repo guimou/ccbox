@@ -106,6 +106,7 @@ API keys and provider settings are forwarded from host environment variables (e.
 
 - `--with-gcloud` to mount `~/.config/gcloud` (e.g. for Vertex AI), 
 - `--with-gitconfig` to mount `~/.gitconfig`,
+- `--with-github-app` to give the agent its own GitHub identity, limited to the current repository (see [the guide](docs/github-app.md)),
 - `--with-project-pat` to pass a GitHub PAT saved in the project (`.codebox/github-token`), or `--with-personal-token` to pass your own `gh` token (see [GitHub Authentication](docs/usage.md#github-authentication)),
 - `--with-credentials` to mount the harness credential store file — `~/.claude/.credentials.json` (ccbox), `~/.local/share/opencode/auth.json` (ocbox), `~/.qwen/oauth_creds.json` (qcbox), `~/.codex/auth.json` (cxbox), `~/.omp/.env` and `~/.omp/agent/.env` (ompbox, read-only dotenv API keys).
 
@@ -120,6 +121,7 @@ The same launchers run inside a long-lived pod, with the pod playing the role of
 | Document | Contents |
 |----------|----------|
 | [docs/usage.md](docs/usage.md) | All flags, provider configuration, GitHub auth, version pinning, firewall, clipboard, agent teams, platform notes, included tools |
+| [docs/github-app.md](docs/github-app.md) | Giving agents their own GitHub identity: creating the Apps, limitations, troubleshooting |
 | [docs/architecture.md](docs/architecture.md) | How images, launchers, mounts, and per-project isolation work; what data lives where for each harness |
 | [docs/development.md](docs/development.md) | Building locally, adding packages/domains, CI/CD and release process |
 | [docs/kubernetes.md](docs/kubernetes.md) | Running the launchers in a long-lived pod on Kubernetes/OpenShift (Apptainer runtime, RWX volume, SCC, egress policy) |

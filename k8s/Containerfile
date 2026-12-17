@@ -48,6 +48,7 @@ RUN dnf install -y epel-release && \
         vim-minimal \
         less \
         openssh-clients \
+        openssl \
         bind-utils \
         tzdata \
         ca-certificates && \

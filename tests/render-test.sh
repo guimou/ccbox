@@ -31,7 +31,9 @@ GOLDEN_DIR="${TESTS_DIR}/golden"
 MODE="${1:-check}"
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/codebox-render.XXXXXX")"
-trap 'rm -rf "$ROOT"' EXIT
+# The home first: a GitHub App helper still running must find its token gone
+# before its stub curl is
+trap 'rm -rf "${ROOT}/home"; rm -rf "$ROOT"' EXIT
 
 FAKE_HOME="${ROOT}/home"
 WORKSPACE="${ROOT}/repos/demo"
@@ -124,6 +126,22 @@ cat > "${STUBS}/npm" <<'EOF'
 [[ "$*" == "config get prefix" ]] && echo "${NPM_PREFIX}"
 EOF
 
+# GitHub App: a signature that is not checked here (see github-app-test.sh),
+# and the API replies
+printf '#!/bin/bash\necho signature\n' > "${STUBS}/openssl"
+cat > "${STUBS}/curl" <<'EOF'
+#!/bin/bash
+cat > /dev/null
+case "${*: -1}" in
+    */app)                              echo '{"id": 1, "slug": "demo-bot", "owner": {"id": 9}}' ;;
+    */repos/Acme/demo.js/installation)  echo '{"id": 42, "account": {"id": 9}}' ;;
+    */app/installations/42/access_tokens) echo '{"token": "ghs_stub", "expires_at": "2030-01-01T00:00:00Z"}' ;;  # notsecret
+    */users/demo-bot%5Bbot%5D)          echo '{"login": "demo-bot[bot]", "id": 77}' ;;
+    */installation/token)               ;;
+    *) echo '{"message": "Not Found"}'; exit 22 ;;
+esac
+EOF
+
 # Host clipboard tool: its presence enables the clipboard image bridge
 printf '#!/bin/bash\nexit 1\n' > "${STUBS}/wl-paste"
 
@@ -148,12 +166,30 @@ SCENARIOS=(
     "ccbox-no-github|ccbox|--no-github --claude-version 1.2.3"
     "ccbox-project-pat|ccbox|--with-project-pat"
     "apptainer-project-pat|ccbox|--runtime apptainer --with-project-pat"
+    "project-pat-no-gitignore|ccbox|--with-project-pat"
     "ccbox-personal-token|ccbox|--with-personal-token"
     "!project-pat-missing|ccbox|--with-project-pat"
     "!project-pat-invalid|ccbox|--with-project-pat"
     "!project-pat-symlink|ccbox|--with-project-pat"
     "!project-pat-symlink-dir|ccbox|--with-project-pat"
     "!github-conflict|ccbox|--with-project-pat --with-personal-token"
+    # GitHub App: general App, App of the repository, named App
+    "ccbox-github-app|ccbox|--with-github-app --with-gitconfig"
+    "ocbox-github-app-repo|ocbox|--with-github-app"
+    "ccbox-github-app-named|ccbox|--with-github-app=reviewer"
+    "apptainer-github-app|ccbox|--runtime apptainer --with-github-app"
+    "ccbox-github-app-off|ccbox|--with-github-app --no-github"
+    "!github-app-missing|qcbox|--with-github-app"
+    "!github-app-bad-name|ccbox|--with-github-app=../ccbox"
+    "!github-app-app-id|ccbox|--with-github-app=appid"
+    "!github-app-readable-key|ccbox|--with-github-app=loose"
+    "!github-app-key-mounted|ccbox|--with-github-app --mount ROOT/home:/hosthome"
+    "!github-app-not-confirmed|ccbox|--with-github-app"
+    "!github-app-repo-changed|ccbox|--with-github-app"
+    "!github-app-not-installed|ccbox|--with-github-app"
+    "!github-app-not-github|ccbox|--with-github-app"
+    "!github-app-no-identity|ccbox|--with-github-app"
+    "!github-app-conflict|ccbox|--with-github-app --with-project-pat"
     "!with-github-removed|ccbox|--with-github"
     "ccbox-explicit|ccbox|--github-token ghp_explicit --npm-global ROOT/npm-global --local"
     "ccbox-mount|ccbox|--mount ROOT/repos/demo-worktrees:/worktrees --mount=ROOT/npm-global:/extra:ro"
@@ -213,6 +249,20 @@ SCENARIOS=(
     "!memory-invalid-slice|ccbox|"
 )
 
+# GitHub Apps on the host, and a confirmed repository for the workspace
+APPS="${FAKE_HOME}/.config/codebox/github-apps"
+for app in ccbox reviewer loose appid Acme/demo.js/ocbox; do
+    mkdir -p "${APPS}/${app}"
+    echo Iv23stub > "${APPS}/${app}/client-id"
+    (umask 077; echo key > "${APPS}/${app}/private-key.pem")
+done
+echo 123456 > "${APPS}/appid/client-id"
+chmod 644 "${APPS}/loose/private-key.pem"
+CONFIRMED="${FAKE_HOME}/.config/codebox/github-repos/demo_$(echo -n "$(cd -P "$WORKSPACE" && pwd)" | md5sum | cut -c1-8)"
+mkdir -p "$(dirname "$CONFIRMED")"
+git init -q "$WORKSPACE"
+printf '[user]\n\tname = Jane Doe\n\temail = jane@example.com\n' > "${ROOT}/gitconfig"
+
 # Fixed environment for every run. Provider keys exercise env passthrough.
 run_launcher() {  # uses the caller's name (scenario) and EXTRA_ENV
     local box="$1"; shift
@@ -237,7 +287,7 @@ run_launcher() {  # uses the caller's name (scenario) and EXTRA_ENV
             CODEBOX_MEMINFO="$MEMINFO" \
             SYSTEMCTL_LOG="${OUT}/${name}.systemctl" \
             "${EXTRA_ENV[@]}" \
-            "${BIN}/${box}" "$@" > "${OUT}/${name}.log" 2>&1
+            "${BIN}/${box}" "$@" > "${OUT}/${name}.log" 2>&1 < /dev/null
     )
 }
 
@@ -297,6 +347,19 @@ for entry in "${SCENARIOS[@]}"; do
         memory-invalid-session) EXTRA_ENV=(CODEBOX_MEMORY_SESSION_MAX=half) ;;
         memory-invalid-slice) EXTRA_ENV=(CODEBOX_SLICE=../evil) ;;
     esac
+    origin=git@github.com:Acme/demo.js.git
+    echo acme/demo.js > "$CONFIRMED"
+    case "${name#!}" in
+        github-app-no-identity)   EXTRA_ENV=("GIT_CONFIG_GLOBAL=/dev/null") ;;
+        *github-app*)             EXTRA_ENV=("GIT_CONFIG_GLOBAL=${ROOT}/gitconfig") ;;
+    esac
+    case "${name#!}" in
+        github-app-not-confirmed) rm -f "$CONFIRMED" ;;
+        github-app-repo-changed)  origin=https://github.com/Acme/secret.git ;;
+        github-app-not-installed) origin=https://github.com/Acme/other; echo Acme/other > "$CONFIRMED" ;;
+        github-app-not-github)    origin=https://github.com.evil.example/Acme/demo.js.git ;;
+    esac
+    git -C "$WORKSPACE" config remote.origin.url "$origin"
     # Every scenario has a project PAT on disk (it must only be used on
     # request), except the ones testing a bad file
     rm -rf "${WORKSPACE}/.codebox" "${ROOT}/other-project"
@@ -305,6 +368,7 @@ for entry in "${SCENARIOS[@]}"; do
     echo github_pat_other > "${ROOT}/other-project/github-token"  # notsecret
     case "${name#!}" in
         project-pat-missing)     ;;
+        project-pat-no-gitignore) rm "${WORKSPACE}/.codebox/.gitignore"; echo github_pat_stub > "${WORKSPACE}/.codebox/github-token" ;;  # notsecret
         project-pat-invalid)     echo "not a token" > "${WORKSPACE}/.codebox/github-token" ;;
         project-pat-symlink)     ln -s "${ROOT}/other-project/github-token" "${WORKSPACE}/.codebox/github-token" ;;
         project-pat-symlink-dir) rm -rf "${WORKSPACE}/.codebox"; ln -s "${ROOT}/other-project" "${WORKSPACE}/.codebox" ;;
@@ -320,6 +384,9 @@ for entry in "${SCENARIOS[@]}"; do
             status=1
         elif [[ -e "${OUT}/${name}.argv" ]]; then
             echo "FAIL ${name}: launcher failed but still launched a container"
+            status=1
+        elif ! grep -q 'ERROR' "${OUT}/${name}.log"; then
+            echo "FAIL ${name}: refused without saying why"
             status=1
         else
             echo "ok   ${name} (refused)"

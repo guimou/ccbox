@@ -37,7 +37,7 @@ The container image is automatically pulled from `quay.io/guimou/{ccbox,ocbox,qc
 | `--local` | Use the locally-built image instead of pulling |
 | `--with-firewall` | Restrict outbound network to an allowlist (Linux only) |
 | `--no-clipboard` | Disable host clipboard/display access |
-| `--with-project-pat` / `--with-personal-token` / `--github-token <t>` / `--no-github` | Choose the GitHub token to pass (none by default, see [GitHub Authentication](#github-authentication)) |
+| `--with-github-app[=<name>]` / `--with-project-pat` / `--with-personal-token` / `--github-token <t>` / `--no-github` | Choose the GitHub token to pass (none by default, see [GitHub Authentication](#github-authentication)) |
 | `--npm-global <dir>` | Explicit npm global prefix to mount (auto-detected otherwise) |
 | `--with-gcloud` | Mount `~/.config/gcloud` read-only (Vertex AI, opt-in) |
 | `--with-gitconfig` | Mount `~/.gitconfig` read-only (git identity, opt-in) |
@@ -297,18 +297,23 @@ No GitHub token is passed to the container unless you ask for one:
 
 ```bash
 ccbox                              # No GitHub token (default)
+ccbox --with-github-app            # The agent's own bot identity, on this repository only
 ccbox --with-project-pat           # PAT saved in ./.codebox/github-token
 ccbox --with-personal-token        # Your own token, from the host's gh CLI
 ccbox --github-token "ghp_xxx"     # A token given on the command line
 ```
 
-The token is passed as `GH_TOKEN` (and `GITHUB_TOKEN`); Git HTTPS operations and `gh` commands then work inside the container. Use only one of these flags at a time. `--no-github` overrides them all, e.g. to cancel a flag set in an alias.
+Git HTTPS operations and `gh` commands then work inside the container. The token is passed as `GH_TOKEN` (and `GITHUB_TOKEN`), except with `--with-github-app`, where it changes during the session. Use only one of these flags at a time. `--no-github` overrides them all, e.g. to cancel a flag set in an alias.
 
-> **Breaking change:** your personal token used to be passed by default. `--with-github` is gone: use `--with-personal-token` for the same access, or preferably `--with-project-pat`.
+> **Breaking change:** your personal token used to be passed by default. `--with-github` is gone: use `--with-personal-token` for the same access, or preferably one of the two options below.
 
-### Project PAT (recommended)
+### GitHub App
 
-The agent gets access to one repository instead of all of yours.
+The agent acts as its own bot (e.g. `jane-ccbox[bot]`), with access to one repository, and you are credited as co-author on its commits. Choose this to tell the work of your agents from yours. It requires creating a GitHub App once per harness: see [Giving Agents Their Own GitHub Identity](github-app.md).
+
+### Project PAT
+
+The agent acts as you, with access to one repository instead of all of yours. This is the simplest setup.
 
 1. Create a [fine-grained PAT](https://github.com/settings/personal-access-tokens/new) with an expiration date, *Only select repositories* set to this project, and the permissions **Contents** and **Pull requests** (read and write). Add **Issues** or **Workflows** if the agent needs them.
 2. Save it in the folder you launch from:
@@ -330,6 +335,7 @@ Run `gh auth login` once on the host, then launch with `--with-personal-token`. 
 **Security notes:**
 
 - The agent can read whichever token it is given: limit what the token can do
+- The private key of a GitHub App never enters the container
 - No sensitive files are mounted (no `~/.ssh`, no `~/.config/gh`)
 - Revoke PATs in GitHub Settings → Developer settings → Personal access tokens
 - For extra security, combine with `--with-firewall`
