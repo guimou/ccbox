@@ -1,6 +1,6 @@
 # Plan: agent identity with a GitHub App (`--with-github-app`)
 
-Status: implemented on `feat/github-app`; still to check: a session on a real host longer than one hour, CI results, Apptainer. User guide: `docs/github-app.md`. Based on `main` at `479af80` (after `--with-project-pat`).
+Status: implemented on `feat/github-app`; checked on a real host on 2026-12-17 in a session longer than one hour: the token was renewed after 45 minutes, and Git and `gh` still worked once the first token had expired. Still to check: CI results, Apptainer. User guide: `docs/github-app.md`. Based on `main` at `479af80` (after `--with-project-pat`).
 
 ## Goal
 
