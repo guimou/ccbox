@@ -5,6 +5,7 @@ With `--with-github-app`, an agent acts on GitHub as its own bot instead of as y
 - [How it works](#how-it-works)
 - [Which Apps to create](#which-apps-to-create)
 - [Create and install an App](#create-and-install-an-app)
+- [Several accounts or organizations](#several-accounts-or-organizations)
 - [Start a session](#start-a-session)
 - [A separate reviewer](#a-separate-reviewer)
 - [Protect your main branch](#protect-your-main-branch)
@@ -40,6 +41,7 @@ Create an additional App when you want:
 | Need | App to add |
 |---|---|
 | An agent that approves PRs opened by the same harness | A [reviewer App](#a-separate-reviewer): an App cannot approve its own PRs |
+| Agents in repositories of another account or organization | An App [in each of them](#several-accounts-or-organizations) |
 | A different name or different permissions on one project | An App for that project |
 | A private key that can only reach one project | An App for that project, installed only there |
 
@@ -114,10 +116,13 @@ Save its credentials in a directory that names the repository, written as in its
 
 The launcher uses the first directory that exists:
 
-1. `github-apps/<owner>/<repo>/ccbox/`
-2. `github-apps/ccbox/`
+1. `github-apps/<owner>/<repo>/ccbox/`: this repository
+2. `github-apps/<owner>/ccbox/`: all the repositories of [this account or organization](#several-accounts-or-organizations)
+3. `github-apps/ccbox/`: everything else
 
-To use one App with several launchers, make one directory a symlink to the other.
+With `--with-github-app=<name>`, `<name>` replaces `ccbox` in these paths.
+
+To use one App with several launchers, make one directory a symlink to the other. Link the directory, not the files in it: a symlinked private key is refused.
 
 ### Organization repositories
 
@@ -127,6 +132,41 @@ An App set to *Only on this account* can be installed only on the account that o
 - set your App to *Any account* and have an organization owner approve the installation. This makes the App public: anyone can install it on their own repositories, which gives them no access to yours.
 
 If neither is possible, use a [project PAT](usage.md#project-pat).
+
+## Several accounts or organizations
+
+GitHub lets an App be installed either only on the account that owns it, or on any account. There is no way to list the organizations allowed. To keep your Apps private, create them in each account or organization, and save them in a directory with its name, written as in its GitHub URLs:
+
+```
+~/.config/codebox/github-apps/
+├── jane/
+│   ├── coder/            client-id, private-key.pem
+│   ├── reviewer/         client-id, private-key.pem
+│   ├── ccbox -> coder
+│   └── ocbox -> coder
+└── acme/
+    ├── coder/            client-id, private-key.pem
+    ├── reviewer/         client-id, private-key.pem
+    ├── ccbox -> coder
+    └── ocbox -> coder
+```
+
+The owner is read from the `origin` remote, so the same commands work everywhere:
+
+```bash
+ccbox --with-github-app             # the coder App of the repository's owner
+ccbox --with-github-app=reviewer    # its reviewer App
+```
+
+Here the launchers share one App per owner, through symlinks made with, for example:
+
+```bash
+ln -s coder ~/.config/codebox/github-apps/acme/ccbox
+```
+
+The bot's name then no longer tells which harness acted, and one harness cannot approve the PRs of another: use the [reviewer](#a-separate-reviewer) for that.
+
+App names are unique across GitHub, so the Apps need different names there, such as `jane-coder` and `jane-acme-coder`. The directory names are independent of them.
 
 ## Start a session
 
@@ -154,9 +194,9 @@ Inside the session, `git` and `gh` work without any login, and SSH remotes are u
 
 ## A separate reviewer
 
-GitHub does not let the author of a PR approve it, and that includes Apps. If one agent writes and another reviews, they need different Apps. Two different harnesses already have different ones.
+GitHub does not let the author of a PR approve it, and that includes Apps. If one agent writes and another reviews, they need different Apps. Two different harnesses already have different ones, unless you made them share an App.
 
-For two sessions of the same harness, create a second App (e.g. `jane-reviewer`) with the same settings, save it in `github-apps/reviewer/`, and select it by name:
+For two sessions of the same harness, create a second App (e.g. `jane-reviewer`) with the same settings, save it in `github-apps/reviewer/` (or `github-apps/<owner>/reviewer/`), and select it by name:
 
 ```bash
 ccbox --with-github-app             # writes the code, opens the PR
@@ -221,7 +261,7 @@ An agent that can push can still influence your **existing** workflows. They run
 | Change permissions | App page → **Permissions & events**, then **accept the change** in the installation's page. Until then the old permissions apply |
 | Replace the key | Generate a new key, replace `private-key.pem`, then delete the old key on the App page. Running sessions pick up the new key at the next renewal |
 | A project moved or was renamed | Update `origin`, then delete the file named in the launch error |
-| Cut an agent's access now | Suspend or uninstall the App in [github.com/settings/installations](https://github.com/settings/installations) |
+| Cut an agent's access now | Suspend or uninstall the App in [github.com/settings/installations](https://github.com/settings/installations), or in the organization's **Settings → GitHub Apps** |
 
 On Kubernetes, the pod is the host: save the credentials in the pod's home directory, in the same place.
 
@@ -229,7 +269,7 @@ On Kubernetes, the pod is the host: save the credentials in the pod's home direc
 
 | Message | What to do |
 |---|---|
-| `no App found in ...` | Create one of the two directories listed (step 7) |
+| `no App found in ...` | Create one of the directories listed (step 7) |
 | `does not hold a client ID` | You probably saved the App ID. Use the Client ID, which starts with `Iv` |
 | `GitHub rejected the App` | The client ID and the key belong to different Apps, the key was deleted on GitHub, or the host's clock is wrong |
 | `the App ... is not installed on ...` | Add the repository to the installation (step 6) |

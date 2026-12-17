@@ -1507,22 +1507,25 @@ github_app_confirm_repo() {
     mkdir -p "$(dirname "$record")" && echo "$1" > "$record"
 }
 
-# Print the App directory to use: the one for this repository ($1, owner/repo)
-# if there is one, else the general one.
+# Print the App directory to use, the most specific first: for this repository
+# ($1, owner/repo), for its owner, or the general one.
 github_app_dir() {
-    local root="${HOME}/.config/codebox/github-apps" name="${GITHUB_APP_NAME:-$BOX_NAME}" dir
+    local root="${HOME}/.config/codebox/github-apps" name="${GITHUB_APP_NAME:-$BOX_NAME}" dir owner_dir
     if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
         log_error "--with-github-app: invalid App name '$name'"
         return 1
     fi
-    for dir in "${root}/$1/${name}" "${root}/${name}"; do
+    owner_dir="${root}/${1%%/*}/${name}"
+    for dir in "${root}/$1/${name}" "$owner_dir" "${root}/${name}"; do
         [[ -d "$dir" ]] || continue
+        # <owner>/ccbox may only hold the Apps of a repository called ccbox
+        [[ "$dir" != "$owner_dir" || -e "${dir}/client-id" || -e "${dir}/private-key.pem" ]] || continue
         dir="$(cd -P "$dir" && pwd -P)" || return 1
         github_app_check_dir "$dir" || return 1
         echo "$dir"
         return 0
     done
-    log_error "--with-github-app: no App found in ${root}/$1/${name} or ${root}/${name}"
+    log_error "--with-github-app: no App found in ${root}/$1/${name}, ${owner_dir} or ${root}/${name}"
     log_error "See docs/github-app.md to create one"
     return 1
 }
@@ -1616,7 +1619,7 @@ setup_github_app() {
     slug="$(json_first slug <<< "$reply")"
     if ! reply="$(github_api "$jwt" GET "/repos/${full_repo}/installation")"; then
         log_error "--with-github-app: the App ${slug} is not installed on ${full_repo}: $(json_first message <<< "$reply")"
-        log_error "Install it from https://github.com/settings/apps/${slug}/installations"
+        log_error "Install it from https://github.com/apps/${slug}/installations/new"
         return 1
     fi
     installation="$(json_first id <<< "$reply")"
