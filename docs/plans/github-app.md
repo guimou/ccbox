@@ -41,7 +41,10 @@ it.
 The launcher takes the first directory that exists:
 
 1. `github-apps/<owner>/<repo>/<launcher>/`: this harness on this project
-2. `github-apps/<launcher>/`: this harness on every other project
+2. `github-apps/<owner>/<launcher>/`: this harness on the owner's other projects
+   (added later: a private App only covers the account that owns it, so working
+   with several organizations takes Apps in each)
+3. `github-apps/<launcher>/`: this harness everywhere else
 
 So a project gets its own bots by adding a directory, and the rest keep working
 with the per-harness App. The lookup uses the repository rather than the folder

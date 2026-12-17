@@ -141,6 +141,33 @@ check "also when cherry-picked" "" "$(last %b)"
 git merge -q --no-edit side
 check "merge commits have the co-author" "$trailer" "$(last %b)"
 
+# --- Which App directory is used, for the repositories of several owners
+APPS="$(cd -P "${HOME}/.config/codebox/github-apps" && pwd)"
+for app in Acme/coder Acme/reviewer Acme/special/ccbox Other/ccbox/ccbox; do
+    mkdir -p "${APPS}/${app}"
+    cp -p "${APP}/client-id" "${APP}/private-key.pem" "${APPS}/${app}/"
+done
+ln -s coder "${APPS}/Acme/ccbox"
+mkdir -p "${APPS}/Broken/ccbox"
+echo Iv23test > "${APPS}/Broken/ccbox/client-id"
+cat > "${ROOT}/app-for.sh" <<'EOF'
+#!/bin/bash
+BOX_NAME="ccbox" REGISTRY_IMAGE="guimou/ccbox" SCRIPT_DIR="$1/.."
+source "$1/../lib/box-common.sh"
+GITHUB_APP_NAME="$3"
+dir="$(github_app_dir "$2" 2> /dev/null)" || { echo refused; exit; }
+echo "${dir#*/github-apps/}"
+EOF
+app_for() { bash "${ROOT}/app-for.sh" "$TESTS_DIR" "$1" "$2"; }  # owner/repo, App name
+check "uses the owner's App, through a symlink" "Acme/coder" "$(app_for Acme/demo "")"
+check "selects the owner's App by name" "Acme/reviewer" "$(app_for Acme/demo reviewer)"
+check "prefers the repository's App" "Acme/special/ccbox" "$(app_for Acme/special "")"
+check "falls back to the general App" "ccbox" "$(app_for Nobody/demo "")"
+check "never uses another owner's App" "refused" "$(app_for Other/demo reviewer)"
+check "a repository named like the launcher keeps its App" "Other/ccbox/ccbox" "$(app_for Other/ccbox "")"
+check "and its directory is not taken for the owner's App" "ccbox" "$(app_for Other/demo "")"
+check "an incomplete owner's App is refused, not skipped" "refused" "$(app_for Broken/demo "")"
+
 # --- Renewal and end of session
 # shellcheck disable=SC2317,SC2329  # called through wait_for
 renewed() { [[ "$(cat "${SHARED}/token")" != "$1" ]]; }
